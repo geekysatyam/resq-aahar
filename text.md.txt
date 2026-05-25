@@ -1,0 +1,92 @@
+Based on your context, project type (college/hackathon), and goals, here's everything new to add on top of what you already have:
+
+---
+
+**Gamification Enhancements**
+
+- Add a 4th platinum tier for each role: "Langar Legend" (donors), "Seva Samrat" (volunteers), "Anchor NGO" (NGOs) — triggered at 1000+ points
+- Rank-based perks: Silver donors get pickup priority boost in volunteer radar sort, Gold donors unlock a public CSR profile page, Platinum donors get featured on the landing page
+- Add `streak_days` field on User — donors/volunteers who act on consecutive days get +2 bonus points per day, reset if they miss a day
+- Weekly delivery multiplier for volunteers — 3 deliveries in one calendar week triggers 1.5x points on the next one that week, resets every Monday
+- `monthly_points` field on User that resets on the 1st of each month — powers a monthly leaderboard separate from all-time
+- `badges: [{ id, name, earned_at }]` array on User — awarded via an idempotent `checkAndAwardBadge()` utility using MongoDB `$addToSet`
+- Specific badges to implement: First Harvest (first delivery), 7-Day Streak, Speed Rider (QR scan within 10 min of listing), Carbon Crusher (100 kg CO2 saved), Zero Spoils (10 consecutive deliveries with no spoils/revokes), Seva Sathi NGO (30+ deliveries received)
+- Emit a `rank_up` Socket.io event to the user's room whenever they cross a rank threshold — frontend shows a toast/confetti animation
+
+---
+
+**New Pages / Routes**
+
+- `/leaderboard` — public page showing top 10 donors and top 10 volunteers by points, filterable by all-time / this month / this week. No auth required. Powers social proof on the landing page too
+- `/dashboard/donor/analytics` — already partially exists via `GET /api/donors/analytics` but needs a dedicated full page: 6-month bar chart, CO2 pie chart, donations by status breakdown, and a "meals equivalent" computed stat (weight_kg × 2.5 = meals)
+- `/donor/:slug` — public CSR profile page (opt-in) showing the donor's badges, rank, total kg rescued, CO2 saved, and a contribution chart. Great for restaurants and hotels to showcase on their website. Needs a `public_profile: Boolean` and `slug: String` field on User
+- `/community` — community notice board. NGOs post requests ("Need dal this weekend"), donors post availability ("Have 20 kg rice Saturday"). Simple post/reply model. New `notices` collection with fields: `author_id`, `role`, `body`, `type (request|offer)`, `expires_at`, `created_at`
+- `/forecast` — AI food waste forecast page (Gemini-powered). Donor sees a prediction of when they'll next have surplus based on their donation history patterns. Volunteer sees predicted busy pickup windows. Send aggregated donation history to Gemini and ask for a natural-language forecast + chart data
+
+---
+
+**Social Sharing Features**
+
+- Impact certificate: `GET /api/me/certificate?month=2025-04` returns a styled PNG or PDF. Shows donor name, kg rescued, CO2 saved, meals equivalent, rank badge, and a ResQaahar watermark. Generated server-side using a templated HTML → screenshot approach (puppeteer or html-to-image on the backend). Shareable on WhatsApp/Instagram
+- Shareable rank card: when a user hits a new rank, show a modal with a pre-rendered card image they can download — shows their name, new rank name, badge, and a one-line impact stat
+- Public leaderboard widget embed — a small `<iframe>`-able version of the leaderboard that NGO partner websites or restaurants can embed to show their standing
+- "City Impact Wall" section on the public landing page — shows the latest 5 deliveries completed in real time via Socket.io, like a live activity feed ("Harpreet Bakery → 4.2 kg → Bal Ashram, 3 min ago")
+
+---
+
+**Admin Reward Management Tools**
+
+- New admin section at `/api/admin/rewards` — admin can manually award bonus points to any user with a reason string (e.g. "Participated in Diwali drive"), logged to an `admin_point_grants` collection
+- Weekly challenge creator in the admin dashboard — admin writes a challenge title, selects target role, sets a target count and reward points, sets an expiry. Stored in a `challenges` collection. Progress auto-tracked per user in `challenge_progress` collection
+- Broadcast notice tool — admin posts a platform-wide notice (e.g. "We're launching in Jalandhar!") that appears on all dashboards as a dismissible banner. Stored as a `system_notices` collection with `active: Boolean`
+- KYC audit log — currently approve/reject has no history. Add a `kyc_events: [{ action, by_admin_id, timestamp, note }]` array on User so there's a full audit trail visible in the admin panel
+- Platform analytics page at `/api/admin/analytics` — daily active users per role, donations per day for the last 30 days, average time from listing to pickup, spoilage rate, top 5 donors and volunteers this month
+
+---
+
+**New API Endpoints Needed**
+
+- `GET /api/leaderboard?role=DONOR|VOLUNTEER&period=alltime|month|week` — public, cached 5 min
+- `GET /api/me/certificate?month=YYYY-MM` — returns PNG/PDF
+- `GET /api/donors/:slug/public` — public CSR profile
+- `GET/POST /api/notices` — community notice board CRUD
+- `POST /api/admin/rewards/grant` — manual point grant
+- `GET/POST /api/admin/challenges` — challenge management
+- `GET /api/forecast` — calls Gemini with user's donation history, returns forecast text + chart data
+- `POST /api/admin/system-notice` — broadcast banner management
+
+---
+
+**New DB Fields on User**
+
+- `streak_days: Number`, `last_active_date: Date`
+- `monthly_points: Number` (reset by cron on 1st of month)
+- `weekly_deliveries: Number` (reset by cron every Monday)
+- `badges: [{ id, name, earned_at }]`
+- `public_profile: Boolean`, `slug: String` (unique)
+- `capacity_uptime_days: Number` (NGO only)
+
+---
+
+**New Collections**
+
+- `challenges` — weekly challenge definitions
+- `challenge_progress` — per-user progress on each challenge
+- `notices` — community board posts
+- `admin_point_grants` — audit log of manual point awards
+- `system_notices` — platform-wide broadcast banners
+
+---
+
+**New Cron Jobs** (additions to existing `cron.js`)
+
+- Daily midnight — check streak continuity, increment or reset `streak_days`
+- Every Monday midnight — reset `weekly_deliveries` for all volunteers, publish new weekly challenges
+- 1st of each month midnight — reset `monthly_points` for all users
+- Nightly — increment `capacity_uptime_days` for NGOs that had `capacity_status = true` all day
+
+---
+
+**Forecast Page — Gemini Integration Detail**
+
+The `/forecast` route sends the authenticated user's last 90 days of donation timestamps and weights to Gemini with a prompt asking it to identify patterns (e.g. "this donor posts every Friday evening, averaging 6 kg") and return a JSON with a natural language summary and predicted dates for the next 4 surplus events. The frontend renders this as a timeline card + a small upcoming-events list. This reuses your existing Compute service — just add a new `POST /forecast-donor` endpoint in FastAPI alongside `analyze-food-image`.

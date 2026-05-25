@@ -1,0 +1,366 @@
+================================================================================
+                        RESQAAHAR — PROJECT DOCUMENTATION
+================================================================================
+"रेस्क्यू आहार" (Rescue Food)
+A real-time, three-tier food rescue platform connecting surplus food Donors
+with Volunteers who deliver to NGOs — geographically centred on Amritsar, India.
+================================================================================
+
+
+--------------------------------------------------------------------------------
+1. PROJECT OVERVIEW
+--------------------------------------------------------------------------------
+
+ResQaahar is a full-stack web application that bridges the gap between food
+surplus and food scarcity. Restaurants, bakeries, and households (Donors) can
+log surplus food via AI-powered image analysis. Volunteers pick up and deliver
+the food to verified NGOs (shelters, hostels). An Admin manages NGO verification
+and platform content.
+
+Key differentiators:
+  - AI food classification using Google Gemini Vision API
+  - EXIF liveness check to prevent fake/old photo uploads
+  - Real-time WebSocket notifications for all parties
+  - Geofenced OTP-based drop-off verification (50m radius)
+  - QR code chain-of-custody handshake between donor and volunteer
+  - Gamification system with points and rank badges
+  - TSP route optimization for multi-stop deliveries
+  - Background cron jobs for food expiry and idle driver detection
+
+
+--------------------------------------------------------------------------------
+2. TECH STACK
+--------------------------------------------------------------------------------
+
+  FRONTEND  : React 18 + TypeScript + Vite (Port 8080)
+              Tailwind CSS v3 + shadcn/ui (Radix UI)
+              TanStack Query v5, React Router v6
+              Socket.io-client, React-Leaflet, Recharts
+              react-qr-code, @yudiel/react-qr-scanner
+              react-hook-form + zod
+
+  BACKEND   : Node.js + Express (Port 3001)
+              MongoDB + Mongoose (Port 27017)
+              Socket.io, JWT (7-day), bcryptjs
+              Multer (file uploads), node-cron, axios
+
+  COMPUTE   : Python 3.11+ + FastAPI + uvicorn (Port 8000)
+              Google Gemini Vision API (gemini-2.5-flash)
+              OpenWeather API (Amritsar weather for TTL)
+              Pillow (EXIF extraction)
+
+  DEPLOYMENT: Vercel (Frontend + Backend via vercel.json)
+
+
+--------------------------------------------------------------------------------
+3. ARCHITECTURE
+--------------------------------------------------------------------------------
+
+  Browser (React/Vite :8080)
+       |-- REST /api/*  -->  Backend (Express :3001)
+       |-- WebSocket    -->  Backend (Socket.io :3001)
+                                  |
+                                  |-- MongoDB :27017
+                                  |
+                                  |-- Internal HTTP (Bearer secret)
+                                  v
+                            Compute (FastAPI :8000)
+                                  |-- Gemini Vision API
+                                  |-- OpenWeather API
+
+
+--------------------------------------------------------------------------------
+4. DATABASE MODELS
+--------------------------------------------------------------------------------
+
+  User
+    - Roles: DONOR | VOLUNTEER | NGO | ADMIN
+    - Fields: name, email, password_hash, phone, location (GeoJSON),
+              kyc_status, kyc_doc_url, capacity_status, max_capacity_kg,
+              current_inventory_kg, points
+    - Indexes: 2dsphere on location, role
+
+  Donation
+    - Status flow: PENDING -> CLAIMED -> IN_TRANSIT -> DELIVERED / SPOILED / CANCELLED
+    - Fields: donor_id, image_url, ai_payload (Gemini output), requires_refrigeration,
+              pickup_qr_hash, expiry_time, pickup_location (GeoJSON), co2_saved
+    - Indexes: 2dsphere on pickup_location, donor_id, status, created_at
+
+  Delivery
+    - Status flow: ACCEPTED -> EN_ROUTE_NGO -> COMPLETED / REVOKED_IDLE
+    - Fields: donation_id, driver_id, ngo_id, dropoff_otp, route_polyline,
+              claimed_at, picked_up_at, delivered_at,
+              driver_first_location, driver_last_location, driver_last_at
+
+  Article
+    - Fields: title, slug, excerpt, body, category, published, published_at
+    - Managed by ADMIN only
+
+  All _id fields use UUID v4 strings (not MongoDB ObjectId).
+
+
+--------------------------------------------------------------------------------
+5. WHAT IS IMPLEMENTED
+--------------------------------------------------------------------------------
+
+  BACKEND (Node.js / Express)
+  ---------------------------
+  [x] User registration and login with JWT authentication (7-day tokens)
+  [x] Role-based access control middleware (DONOR, VOLUNTEER, NGO, ADMIN)
+  [x] NGO KYC document upload and admin approval/rejection flow
+  [x] isVerifiedNGO middleware — blocks unverified NGOs from protected routes
+  [x] Donation creation with multipart image upload (Multer)
+  [x] AI pipeline integration — forwards image to Compute service
+  [x] QR token generation (crypto.randomBytes) + SHA-256 hash storage
+  [x] Volunteer claim with atomic CAS (prevents double-claims)
+  [x] QR scan confirm-pickup endpoint — triggers route computation
+  [x] GPS ping endpoint for live driver location tracking
+  [x] Geofenced OTP request (server-side Haversine, 50m radius)
+  [x] Complete drop-off endpoint with OTP verification + geofence check
+  [x] Atomic side effects on delivery completion:
+        donor +10 pts, volunteer +20 pts, NGO inventory increment, co2_saved
+  [x] Donor cancel donation with penalty (-15 pts if driver assigned)
+  [x] Nearby donations endpoint ($geoNear, 3km radius, VOLUNTEER)
+  [x] Nearby NGOs endpoint ($geoNear, 25km radius, VOLUNTEER)
+  [x] Donor analytics endpoint (total kg, CO2, 6-month chart data)
+  [x] Admin stats endpoint (total users by role, completed donations)
+  [x] Admin article CRUD (create, read, update, delete, publish toggle)
+  [x] Public stats endpoint (meals rescued, active volunteers, partner NGOs, CO2)
+  [x] Public articles endpoint (published only)
+  [x] Multi-stop batch route planning endpoint
+  [x] NGO capacity toggle (circuit breaker) and inventory reset
+  [x] Socket.io server with JWT auth middleware and per-user rooms
+  [x] Real-time events: new_pickup, pickup_en_route, dropoff_otp_ready,
+        donation_delivered, donation_cancelled, delivery_revoked_idle, donation_spoiled
+  [x] Cron job: spoilExpired — marks IN_TRANSIT donations as SPOILED when expired
+  [x] Cron job: idleRevoke — revokes ACCEPTED deliveries if driver is idle 15+ min
+  [x] Pusher integration (realtime/pusher.js — alternative real-time channel)
+  [x] Cloudinary integration for image storage (utils/cloudinary.js)
+  [x] Health check endpoints (/health, /health/db)
+  [x] CORS restricted to CLIENT_ORIGIN env var
+  [x] MongoDB 2dsphere indexes via migrate script
+  [x] Seed scripts: admin seed, demo seed (bulk + individual), bulk seed
+  [x] Vercel deployment config (vercel.json, api/index.js serverless entry)
+
+  COMPUTE SERVICE (Python / FastAPI)
+  -----------------------------------
+  [x] POST /analyze-food-image — full AI pipeline:
+        EXIF liveness check (age < 2hrs, no editing software tags)
+        Gemini Vision classification (items, requires_refrigeration, weight_kg)
+        OpenWeather API for refrigerated item TTL (Amritsar temp-based)
+        Expiry time calculation (12h non-refrigerated, 45min/4h refrigerated)
+  [x] POST /compute-route — brute-force TSP solver:
+        Haversine-based flat Cartesian approximation
+        Permutation enumeration for up to ~8 stops
+        Returns optimized polyline [[lat, lng], ...]
+  [x] GET /health — unauthenticated health check
+  [x] Bearer token auth middleware (INTERNAL_SERVICE_SECRET)
+  [x] LENIENT_EXIF=1 flag for desktop/dev testing
+  [x] Procfile for deployment
+
+  FRONTEND (React / TypeScript)
+  ------------------------------
+  [x] Public landing page (Index.tsx):
+        HeroSection, KPICards (polls /api/stats/public), HowItWorks, Articles
+  [x] Login + Register page with tab forms (react-hook-form + zod)
+  [x] AuthContext with JWT localStorage persistence and session restore
+  [x] ProtectedRoute component with role-based redirect
+  [x] AppLayout with role-aware AppSidebar navigation
+  [x] Dashboard.tsx — role-dispatched to correct dashboard component
+
+  [x] DonorDashboard:
+        Gamification header (rank badge, points, progress bar)
+        Log Surplus Food — camera-locked file input (capture="environment")
+        QR code display after successful donation (react-qr-code)
+        Stats grid (listings, food kg, CO2 saved)
+        6-month bar chart (Recharts)
+        Live tracking list with donation statuses
+        Cancel donation button
+
+  [x] VolunteerHub:
+        Gamification header
+        Nearby pickups list (polls /api/donations/nearby)
+        Nearby NGOs list (polls /api/ngos/nearby)
+        Claim donation button
+        Scan Donor QR modal (device camera, @yudiel/react-qr-scanner)
+        RouteMap (React-Leaflet polyline display)
+        GPS watchPosition + 50m geofence unlock logic
+        Complete Drop-off button (disabled until inside 50m geofence)
+        OTP input modal
+
+  [x] NGODashboard:
+        KYC firewall (doc upload screen if PENDING/REJECTED)
+        Capacity toggle switch (circuit breaker — amber/red when full)
+        PieChart (current_inventory / max_capacity)
+        Mark Inventory Distributed button
+        Inbound drivers card with OTP flash on socket event
+        Inbound deliveries table (driver, status, OTP)
+
+  [x] AdminDashboard:
+        Platform stats cards
+        KYC pending queue with approve/reject buttons
+        AdminArticlesSection (create, edit, delete, publish articles)
+
+  [x] PWA setup (service worker, icons, manifest via Vite PWA plugin)
+  [x] Responsive design (mobile-first, Tailwind)
+  [x] Toast notifications (shadcn/ui Toaster + Sonner)
+  [x] useLocationPermission hook
+  [x] Socket.io client integration with JWT auth
+  [x] Gamification utility (rank/badge calculation)
+  [x] Vitest + Playwright test scaffolding
+  [x] Vercel deployment config
+
+
+--------------------------------------------------------------------------------
+6. WHAT IS REMAINING / KNOWN GAPS
+--------------------------------------------------------------------------------
+
+  BACKEND
+  -------
+  [ ] Email notifications — email.js service exists but email triggers
+      (e.g., KYC approval notification to NGO, delivery confirmation to donor)
+      are not wired into route handlers
+  [ ] Pusher channel is set up but not fully integrated end-to-end
+      (Socket.io is the primary real-time layer)
+  [ ] No rate limiting on auth endpoints (brute-force protection)
+  [ ] No refresh token mechanism — JWT expires after 7 days with no renewal
+  [ ] No pagination on admin article list or donation history beyond limit=50
+  [ ] Cloudinary storage is configured but local Multer disk storage is
+      used in production routes (dual storage setup not fully unified)
+  [ ] No soft-delete for users or donations (hard deletes only)
+  [ ] No audit log for admin actions (KYC approve/reject)
+
+  COMPUTE
+  -------
+  [ ] TSP solver is brute-force — does not scale beyond ~8 stops efficiently
+  [ ] No fallback if Gemini API is down (returns 500 with no graceful degradation)
+  [ ] Weight estimation from Gemini is approximate — no calibration mechanism
+  [ ] EXIF check can be bypassed on desktop without LENIENT_EXIF flag awareness
+
+  FRONTEND
+  --------
+  [ ] No offline support beyond basic PWA caching (no offline queue for donations)
+  [ ] No push notifications (browser Web Push API not implemented)
+  [ ] Volunteer map does not show real-time driver position to NGO
+  [ ] No in-app chat between volunteer and NGO/donor
+  [ ] Admin dashboard has no user management (cannot deactivate/ban users)
+  [ ] No donor profile edit page (name, phone, location update UI)
+  [ ] Article body editor is plain text — no rich text / markdown editor
+  [ ] No search or filter on donation history for donors
+  [ ] No dark mode toggle (Tailwind dark mode classes not wired to a toggle)
+  [ ] Playwright E2E tests are scaffolded but not written
+  [ ] Vitest unit tests have only example stubs
+
+  GENERAL
+  -------
+  [ ] No CI/CD pipeline configured (GitHub Actions or similar)
+  [ ] No Docker / docker-compose for local dev environment
+  [ ] No API documentation (Swagger/OpenAPI spec not generated)
+  [ ] No monitoring or error tracking (Sentry, Datadog, etc.)
+  [ ] No analytics dashboard for admin (donation trends, heatmaps)
+
+
+--------------------------------------------------------------------------------
+7. FUTURE PLANS / ROADMAP
+--------------------------------------------------------------------------------
+
+  SHORT TERM (Next Sprint)
+  ------------------------
+  - Wire email.js to send KYC approval/rejection emails to NGOs
+  - Add rate limiting (express-rate-limit) on /api/register and /api/login
+  - Implement JWT refresh token flow
+  - Write Vitest unit tests for gamification logic and geo utilities
+  - Write Playwright E2E tests for the core donor -> volunteer -> NGO flow
+  - Add Docker + docker-compose for one-command local setup
+
+  MEDIUM TERM
+  -----------
+  - Real-time driver location on NGO dashboard map (live GPS ping display)
+  - Browser Web Push notifications for new pickups (volunteer) and delivery
+    updates (donor)
+  - Rich text editor for admin articles (TipTap or Quill)
+  - Donor and volunteer profile edit pages
+  - Admin user management (view all users, deactivate accounts)
+  - Pagination on all list endpoints
+  - Upgrade TSP solver to nearest-neighbor heuristic or OR-Tools for scalability
+  - Gemini fallback — if AI fails, allow manual food description entry
+  - Swagger/OpenAPI auto-generated docs from Express routes
+
+  LONG TERM / EXPANSION
+  ---------------------
+  - Mobile apps (React Native) using the same backend API
+  - Multi-city support (remove Amritsar hardcoding, dynamic city config)
+  - Donor leaderboard — public ranking page for top food rescuers
+  - NGO inventory management — track what food items are in stock
+  - Scheduled recurring donations — donors can set up weekly surplus alerts
+  - Integration with food bank networks and government food programs
+  - Carbon credit tracking — formal CO2 offset certificates for donors
+  - WhatsApp / SMS notifications via Twilio for low-smartphone-literacy users
+  - Analytics dashboard for admin — donation heatmaps, peak hours, NGO demand
+  - Multi-language support (Hindi, Punjabi) via i18n
+
+
+--------------------------------------------------------------------------------
+8. GAMIFICATION SYSTEM
+--------------------------------------------------------------------------------
+
+  Points Events:
+    Delivery completed    -> Donor    +10 pts
+    Delivery completed    -> Volunteer +20 pts
+    Donor cancels (driver assigned) -> Donor -15 pts
+    Idle revoke (driver didn't move) -> Volunteer -10 pts
+    Points floor: 0 (never negative)
+
+  Donor Ranks:
+    0–100 pts    Bronze  "Annadata"
+    101–499 pts  Silver  "Maha-Annadata"
+    500+ pts     Gold    "Sustenance Partner"
+
+  Volunteer Ranks:
+    0–100 pts    Bronze  "Community Rider"
+    101–499 pts  Silver  "ResQaahar Vanguard"
+    500+ pts     Gold    "Golden Courier"
+
+
+--------------------------------------------------------------------------------
+9. SECURITY HIGHLIGHTS
+--------------------------------------------------------------------------------
+
+  - JWT HS256, 7-day expiry, stored in localStorage
+  - bcrypt password hashing (10 salt rounds)
+  - Role middleware on every protected route
+  - NGO KYC gating via isVerifiedNGO middleware
+  - Inter-service auth via INTERNAL_SERVICE_SECRET Bearer token
+  - QR integrity: SHA-256 hash stored, raw token never persisted
+  - EXIF liveness: photo must be < 2hrs old, no editing software
+  - Geofence enforcement server-side (not just client-side)
+  - Atomic MongoDB CAS to prevent double-claims
+  - One active delivery per volunteer at a time
+  - CORS restricted to CLIENT_ORIGIN
+  - File upload size limits (15MB KYC, 20MB donation image)
+  - Socket.io JWT auth middleware, per-user rooms
+
+
+--------------------------------------------------------------------------------
+10. QUICK START
+--------------------------------------------------------------------------------
+
+  1. cd Backend && npm install && npm run migrate && npm run seed
+  2. cd Compute && python -m venv .venv && pip install -r requirements.txt
+     uvicorn main:app --reload --host 127.0.0.1 --port 8000
+  3. cd Backend && npm run dev
+  4. cd Frontend && npm install && npm run dev
+  5. Open http://localhost:8080
+
+  Demo credentials (after npm run seed:demo):
+    Donor:     donor1@demo.resqaahar.local    / demo123
+    Volunteer: volunteer1@demo.resqaahar.local / demo123
+    NGO:       ngo1@demo.resqaahar.local       / demo123
+    Admin:     value of ADMIN_EMAIL in .env    / ADMIN_PASSWORD
+
+  Dev tip: Set LENIENT_EXIF=1 in Compute/.env to skip live-camera EXIF checks.
+
+
+================================================================================
+Last updated: June 2025
+================================================================================

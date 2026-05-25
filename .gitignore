@@ -1,0 +1,46 @@
+# Dependencies
+node_modules/
+
+# Environment files — NEVER commit real secrets
+.env
+.env.local
+.env.*.local
+
+# Build outputs
+dist/
+dist-ssr/
+dev-dist/
+build/
+out/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Vercel
+.vercel
+
+# Seed output files (contain hashed passwords + tokens)
+*-seed-output.json
+bulk-seed-output.json
+demo-seed-output.json
+
+# Uploaded files (use Cloudinary in prod)
+Backend/uploads/*
+!Backend/uploads/.gitkeep
